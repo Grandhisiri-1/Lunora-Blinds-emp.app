@@ -162,7 +162,7 @@ export async function GET(req) {
 export async function POST(req) {
   try {
     const body = await req.json();
-    const { customerName, blinds, quoteColumns, subtotals, extrasTotal, grandTotals } = body;
+    const { customerName, blinds, quoteColumns, subtotals, extrasTotal, grandTotals, discount } = body;
 
     if (!customerName || !blinds) {
       return NextResponse.json({ error: 'Customer Name and blinds are required' }, { status: 400 });
@@ -176,8 +176,15 @@ export async function POST(req) {
     await ensureSummaryTab(sheets, masterSpreadsheetId);
     
     const dateStr = new Date().toLocaleDateString('en-US');
-    const optionsInfo = quoteColumns ? quoteColumns.map(c => c.name).join(' | ') : 'Default';
-    const grandTotalsStr = grandTotals ? Object.values(grandTotals).map(v => `$${v.toFixed(2)}`).join(' | ') : '0';
+    let optionsInfo = quoteColumns ? quoteColumns.map(c => c.name).join(' | ') : 'Default';
+    if (discount && discount.amount > 0) {
+      const discountLabel = discount.type === 'percent'
+        ? `${discount.amount}% off`
+        : `$${Number(discount.amount).toFixed(2)} off`;
+      const desc = discount.description ? ` — ${discount.description}` : '';
+      optionsInfo = `${optionsInfo} | Discount: ${discountLabel}${desc}`;
+    }
+    const grandTotalsStr = grandTotals ? Object.values(grandTotals).map(v => `$${Number(v).toFixed(2)}`).join(' | ') : '0';
     
     await sheets.spreadsheets.values.append({
       spreadsheetId: masterSpreadsheetId,

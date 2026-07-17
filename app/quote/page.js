@@ -25,6 +25,12 @@ export default function QuotePage() {
   // Global Extras
   const [extras, setExtras] = useState([{ name: "", price: 0 }]);
 
+  // Optional Discount — only shown on quote when amount > 0
+  // type: 'fixed' (dollar amount) | 'percent' (percentage of subtotal+extras)
+  const [discountType, setDiscountType] = useState("fixed");
+  const [discountAmount, setDiscountAmount] = useState("");
+  const [discountDescription, setDiscountDescription] = useState("");
+
   // Uploaded Excel Data
   const [excelData, setExcelData] = useState([]);
 
@@ -65,6 +71,10 @@ export default function QuotePage() {
   useEffect(() => {
     if (customerName && existingCustomers.includes(customerName)) {
       setIsLoading(true);
+      // Reset optional discount when switching customers
+      setDiscountType("fixed");
+      setDiscountAmount("");
+      setDiscountDescription("");
       
       // 1. First, try to fetch an existing QUOTE
       fetch(`/api/quotes?customer=${encodeURIComponent(customerName)}&t=${Date.now()}`)
@@ -160,6 +170,9 @@ export default function QuotePage() {
       
       setBlindsList(parsedBlinds);
       setPricingData(newPricing);
+      setDiscountType("fixed");
+      setDiscountAmount("");
+      setDiscountDescription("");
       
       // Auto-set customer name to the file name
       setCustomerName(file.name.replace(/\.[^/.]+$/, "")); 
@@ -201,7 +214,23 @@ export default function QuotePage() {
     return extras.reduce((acc, ex) => acc + (Number(ex.price) || 0), 0);
   };
 
-  const getTotal = (col) => getSubtotal(col) + getExtrasTotal();
+  const hasDiscount = () => {
+    const amount = Number(discountAmount);
+    return !isNaN(amount) && amount > 0;
+  };
+
+  const getDiscountAmount = (col) => {
+    if (!hasDiscount()) return 0;
+    const amount = Number(discountAmount) || 0;
+    const preDiscount = getSubtotal(col) + getExtrasTotal();
+    if (discountType === "percent") {
+      return Math.min(preDiscount, preDiscount * (amount / 100));
+    }
+    // fixed dollar amount — never exceed the pre-discount total
+    return Math.min(preDiscount, amount);
+  };
+
+  const getTotal = (col) => getSubtotal(col) + getExtrasTotal() - getDiscountAmount(col);
 
   const handleGeneratePDF = async () => {
     if (!customerName) {
@@ -219,6 +248,12 @@ export default function QuotePage() {
         quoteColumns,
         subtotals: quoteColumns.reduce((acc, col) => ({ ...acc, [col.id]: getSubtotal(col) }), {}),
         extrasTotal: getExtrasTotal(),
+        discount: hasDiscount() ? {
+          type: discountType,
+          amount: Number(discountAmount) || 0,
+          description: discountDescription.trim() || "",
+          applied: quoteColumns.reduce((acc, col) => ({ ...acc, [col.id]: getDiscountAmount(col) }), {}),
+        } : null,
         grandTotals: quoteColumns.reduce((acc, col) => ({ ...acc, [col.id]: getTotal(col) }), {}),
         blinds: blindsList.map(b => {
           const blindPricing = { ...b };
@@ -477,6 +512,58 @@ export default function QuotePage() {
               <button onClick={() => setExtras([...extras, { name: "", price: 0 }])} style={{ background: 'transparent', border: '1px solid var(--primary-gold)', color: 'var(--primary-gold)' }}>+ Add Extra</button>
             </div>
 
+            {/* DISCOUNT (OPTIONAL) */}
+            <div className="glass-panel" style={{ marginBottom: '2rem' }}>
+              <h2 style={{ marginBottom: '0.5rem' }}>5. Discount (Optional)</h2>
+              <p style={{ fontSize: '0.85rem', opacity: 0.7, marginBottom: '1rem' }}>
+                Leave blank if this order has no discount — it will not appear on the quote.
+              </p>
+
+              <div className="form-row" style={{ marginBottom: '1rem' }}>
+                <div className="form-group">
+                  <label>Discount Type</label>
+                  <select
+                    value={discountType}
+                    onChange={(e) => setDiscountType(e.target.value)}
+                  >
+                    <option value="fixed">Fixed Amount ($)</option>
+                    <option value="percent">Percentage (%)</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label>{discountType === "percent" ? "Discount (%)" : "Discount Amount ($)"}</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder={discountType === "percent" ? "e.g. 10" : "e.g. 50.00"}
+                    value={discountAmount}
+                    onChange={(e) => setDiscountAmount(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label>Discount Description (Optional)</label>
+                <textarea
+                  value={discountDescription}
+                  onChange={(e) => setDiscountDescription(e.target.value)}
+                  placeholder="e.g. Seasonal promotion, loyalty discount, price match..."
+                  style={{
+                    width: '100%',
+                    padding: '0.75rem',
+                    backgroundColor: 'var(--input-bg)',
+                    border: '1px solid var(--glass-border)',
+                    borderRadius: '6px',
+                    color: 'white',
+                    fontFamily: 'inherit',
+                    minHeight: '80px',
+                    resize: 'vertical'
+                  }}
+                />
+              </div>
+            </div>
+
             {/* LIVE SUMMARY */}
             <div className="glass-panel" style={{ marginBottom: '2rem' }}>
               <h2 style={{ marginBottom: '1rem', textAlign: 'right' }}>Quote Summary</h2>
@@ -490,6 +577,18 @@ export default function QuotePage() {
                     {getExtrasTotal() > 0 && (
                       <div style={{ fontSize: '1.1rem', marginBottom: '0.5rem' }}>
                         Extras Total: <strong>${getExtrasTotal().toFixed(2)}</strong>
+                      </div>
+                    )}
+                    {hasDiscount() && (
+                      <div style={{ fontSize: '1.1rem', marginBottom: '0.5rem', color: '#7dcea0' }}>
+                        Discount{discountType === "percent" ? ` (${Number(discountAmount)}%)` : ""}:
+                        {" "}
+                        <strong>-${getDiscountAmount(col).toFixed(2)}</strong>
+                        {discountDescription.trim() && (
+                          <div style={{ fontSize: '0.8rem', opacity: 0.75, marginTop: '0.25rem', fontStyle: 'italic' }}>
+                            {discountDescription.trim()}
+                          </div>
+                        )}
                       </div>
                     )}
                     <div style={{ fontSize: '1.5rem', color: 'var(--primary-gold)', fontWeight: 'bold', marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--glass-border)' }}>
@@ -596,6 +695,21 @@ export default function QuotePage() {
                       <span>Extras:</span>
                       <span>${getExtrasTotal().toFixed(2)}</span>
                     </div>
+                  )}
+                  {hasDiscount() && (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: discountDescription.trim() ? '4px' : '10px', color: '#2e7d32' }}>
+                        <span>
+                          Discount{discountType === "percent" ? ` (${Number(discountAmount)}%)` : ""}:
+                        </span>
+                        <span>-${getDiscountAmount(col).toFixed(2)}</span>
+                      </div>
+                      {discountDescription.trim() && (
+                        <div style={{ fontSize: '11px', color: '#666', fontStyle: 'italic', marginBottom: '10px', textAlign: 'left' }}>
+                          {discountDescription.trim()}
+                        </div>
+                      )}
+                    </>
                   )}
                   <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid #D4AF37', paddingTop: '10px', marginTop: '10px', fontSize: '18px', fontWeight: 'bold' }}>
                     <span>Total:</span>
