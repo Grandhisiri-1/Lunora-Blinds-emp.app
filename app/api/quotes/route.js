@@ -101,20 +101,15 @@ export async function GET(req) {
     const rows = response.data.values || [];
     if (rows.length === 0) return NextResponse.json({ blinds: null });
     
-    // Parse headers to find columns
+    // Parse headers to determine format.
+    // New format: single "Price" column at index 9.
+    // Legacy format: 4 columns per option (Type/Mech, Factory Cost, Upcharge, Final Price) starting at index 9.
     const headers = rows[0] || [];
-    const quoteColumns = [];
-    
-    // Header format: J=OptionName Type/Mech, K=OptionName Factory Cost...
-    for (let i = 9; i < headers.length; i += 4) {
-       let colName = headers[i]?.replace(' Type/Mech', '') || '';
-       if (!colName || colName.trim() === '' || colName.includes('$') || !isNaN(colName) || colName.toLowerCase() === 'factory cost') {
-         colName = `Option ${(i-9)/4 + 1}`;
-       }
-       quoteColumns.push({ id: `col_${i}`, name: colName, blindType: '', mechanism: '' });
-    }
+    const isNewFormat = String(headers[9] ?? '').trim().toLowerCase() === 'price';
 
-    const pricingData = {};
+    const toNumber = (v) => Number(String(v ?? '').replace(/[^0-9.-]+/g, '')) || 0;
+
+    const prices = {};
     const blinds = [];
 
     rows.slice(1).forEach((row, index) => {
@@ -130,28 +125,17 @@ export async function GET(req) {
         blindType: row[7] || '',
         notes: row[8] || ''
       });
-      
-      pricingData[blindId] = {};
-      
-      if (quoteColumns.length === 0) {
-         // Fallback for old sheets before the update
-         pricingData[blindId]['col_1'] = {
-            factoryCost: Number(row[9]?.replace(/[^0-9.-]+/g,"")) || 0,
-            manualUpcharge: Number(row[10]?.replace(/[^0-9.-]+/g,"")) || 0
-         };
-         if (quoteColumns.length === 0) quoteColumns.push({ id: 'col_1', name: 'Option 1', blindType: '', mechanism: '' });
+
+      if (isNewFormat) {
+        prices[blindId] = toNumber(row[9]);
       } else {
-         quoteColumns.forEach((col, colIndex) => {
-           const offset = 9 + (colIndex * 4);
-           pricingData[blindId][col.id] = {
-             factoryCost: Number(row[offset + 1]?.replace(/[^0-9.-]+/g,"")) || 0,
-             manualUpcharge: Number(row[offset + 2]?.replace(/[^0-9.-]+/g,"")) || 0
-           };
-         });
+        // Backward compatibility: use the first option's Final Price (index 12),
+        // falling back to its Factory Cost (index 10).
+        prices[blindId] = toNumber(row[12]) || toNumber(row[10]);
       }
     });
 
-    return NextResponse.json({ blinds, quoteColumns, pricingData });
+    return NextResponse.json({ blinds, prices });
 
   } catch (error) {
     console.error('Error fetching quote:', error);
@@ -162,7 +146,7 @@ export async function GET(req) {
 export async function POST(req) {
   try {
     const body = await req.json();
-    const { customerName, blinds, quoteColumns, subtotals, extrasTotal, grandTotals, discount } = body;
+    const { customerName, blinds, extrasTotal, grandTotal, discount } = body;
 
     if (!customerName || !blinds) {
       return NextResponse.json({ error: 'Customer Name and blinds are required' }, { status: 400 });
@@ -176,7 +160,7 @@ export async function POST(req) {
     await ensureSummaryTab(sheets, masterSpreadsheetId);
     
     const dateStr = new Date().toLocaleDateString('en-US');
-    let optionsInfo = quoteColumns ? quoteColumns.map(c => c.name).join(' | ') : 'Default';
+    let optionsInfo = 'Manual Pricing';
     if (discount && discount.amount > 0) {
       const discountLabel = discount.type === 'percent'
         ? `${discount.amount}% off`
@@ -184,7 +168,7 @@ export async function POST(req) {
       const desc = discount.description ? ` — ${discount.description}` : '';
       optionsInfo = `${optionsInfo} | Discount: ${discountLabel}${desc}`;
     }
-    const grandTotalsStr = grandTotals ? Object.values(grandTotals).map(v => `$${Number(v).toFixed(2)}`).join(' | ') : '0';
+    const grandTotalStr = `$${Number(grandTotal || 0).toFixed(2)}`;
     
     await sheets.spreadsheets.values.append({
       spreadsheetId: masterSpreadsheetId,
@@ -192,7 +176,7 @@ export async function POST(req) {
       valueInputOption: 'USER_ENTERED',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
-        values: [[dateStr, customerName, `$${(extrasTotal||0).toFixed(2)}`, optionsInfo, grandTotalsStr]]
+        values: [[dateStr, customerName, `$${(extrasTotal||0).toFixed(2)}`, optionsInfo, grandTotalStr]]
       }
     });
 
@@ -215,7 +199,7 @@ export async function POST(req) {
           requests: [
             {
               repeatCell: {
-                range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 12 },
+                range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 10 },
                 cell: { userEnteredFormat: { textFormat: { bold: true } } },
                 fields: 'userEnteredFormat(textFormat)'
               }
@@ -225,40 +209,14 @@ export async function POST(req) {
       });
     }
 
-    // Write headers
-    const baseHeaders = ['Customer Name', 'Location', 'Width', 'Height', 'Mount Type', 'Color Code', 'Mechanism', 'Blind Type', 'Notes'];
-    const dynamicHeaders = [];
-    if (quoteColumns) {
-      quoteColumns.forEach(col => {
-        dynamicHeaders.push(`${col.name} Type/Mech`);
-        dynamicHeaders.push(`${col.name} Factory Cost`);
-        dynamicHeaders.push(`${col.name} Upcharge`);
-        dynamicHeaders.push(`${col.name} Final Price`);
-      });
-    }
-    
-    const allHeaders = [...baseHeaders, ...dynamicHeaders];
+    // Write headers — base columns plus a single manual Price column
+    const allHeaders = ['Customer Name', 'Location', 'Width', 'Height', 'Mount Type', 'Color Code', 'Mechanism', 'Blind Type', 'Notes', 'Price'];
 
     // Prepare rows
-    const rows = blinds.map(b => {
-      const baseRow = [
-        customerName, b.location, b.width, b.height, b.mountType, b.colorCode, b.mechanism, b.blindType, b.notes || ''
-      ];
-      
-      const dynamicRow = [];
-      if (quoteColumns) {
-        quoteColumns.forEach(col => {
-          const colData = b[col.id] || {};
-          const typeMech = (col.blindType || b.blindType) + ' (' + (col.mechanism || b.mechanism) + ')';
-          dynamicRow.push(typeMech);
-          dynamicRow.push(`$${(colData.factoryCost || 0).toFixed(2)}`);
-          dynamicRow.push(`$${(colData.upcharge || 0).toFixed(2)}`);
-          dynamicRow.push(`$${(colData.finalPrice || 0).toFixed(2)}`);
-        });
-      }
-      
-      return [...baseRow, ...dynamicRow];
-    });
+    const rows = blinds.map(b => [
+      customerName, b.location, b.width, b.height, b.mountType, b.colorCode, b.mechanism, b.blindType, b.notes || '',
+      `$${Number(b.price || 0).toFixed(2)}`
+    ]);
 
     // Clear existing data completely
     await sheets.spreadsheets.values.clear({
