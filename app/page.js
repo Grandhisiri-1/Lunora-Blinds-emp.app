@@ -31,22 +31,39 @@ export default function Home() {
   const [loadedCustomer, setLoadedCustomer] = useState(null);
   const [isLoadingCustomer, setIsLoadingCustomer] = useState(false);
 
-  // Settings State
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  // Blind Types (sourced from cloud-synced Business Settings)
   const [blindTypes, setBlindTypes] = useState([]);
-  const [newBlindType, setNewBlindType] = useState("");
 
   useEffect(() => {
-    // Load blind types from local storage on mount
-    const stored = localStorage.getItem("lunora_blind_types");
-    if (stored) {
-      const parsed = JSON.parse(stored);
-      setBlindTypes(parsed);
-      if (parsed.length > 0) setBlindType(parsed[0]);
+    // Apply blind types, keeping the current selection valid
+    const applyTypes = (types) => {
+      const list = (types && types.length > 0) ? types : DEFAULT_BLIND_TYPES;
+      setBlindTypes(list);
+      setBlindType(prev => (prev && list.includes(prev)) ? prev : (list[0] || ""));
+    };
+
+    // 1. Seed from localStorage cache for a quick first paint
+    const storedSettings = localStorage.getItem("lunora_business_settings");
+    if (storedSettings) {
+      try {
+        applyTypes(JSON.parse(storedSettings).blindTypes);
+      } catch {
+        applyTypes(DEFAULT_BLIND_TYPES);
+      }
     } else {
-      setBlindTypes(DEFAULT_BLIND_TYPES);
-      setBlindType(DEFAULT_BLIND_TYPES[0]);
+      applyTypes(DEFAULT_BLIND_TYPES);
     }
+
+    // 2. Fetch fresh settings from the cloud
+    fetch(`/api/settings?t=${Date.now()}`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.settings) {
+          localStorage.setItem("lunora_business_settings", JSON.stringify(data.settings));
+          applyTypes(data.settings.blindTypes);
+        }
+      })
+      .catch(console.error);
 
     // Load existing customers from the master spreadsheet
     fetch(`/api/sheets?t=${Date.now()}`)
@@ -76,30 +93,6 @@ export default function Home() {
       }
     }
   }, [customerName, existingCustomers, loadedCustomer]);
-
-  const saveBlindTypes = (types) => {
-    setBlindTypes(types);
-    localStorage.setItem("lunora_blind_types", JSON.stringify(types));
-    if (!types.includes(blindType) && types.length > 0) {
-      setBlindType(types[0]);
-    } else if (types.length === 0) {
-      setBlindType("");
-    }
-  };
-
-  const handleAddBlindType = (e) => {
-    e.preventDefault();
-    if (!newBlindType.trim()) return;
-    if (blindTypes.includes(newBlindType.trim())) return;
-    
-    saveBlindTypes([...blindTypes, newBlindType.trim()]);
-    setNewBlindType("");
-  };
-
-  const handleDeleteBlindType = (typeToRemove) => {
-    const updated = blindTypes.filter(t => t !== typeToRemove);
-    saveBlindTypes(updated);
-  };
 
   const handleAddBlind = (e) => {
     e.preventDefault();
@@ -209,10 +202,6 @@ export default function Home() {
         <h1>Lunora Blinds</h1>
         <p>Premium Measurement & Order System</p>
       </header>
-
-      <button className="settings-btn" onClick={() => setIsSettingsOpen(true)}>
-        ⚙️ Settings
-      </button>
 
       {message && (
         <div className={`message ${message.type}`}>
@@ -423,47 +412,6 @@ export default function Home() {
         </div>
       )}
 
-      {/* Settings Modal */}
-      <div className={`modal-overlay ${isSettingsOpen ? 'open' : ''}`}>
-        <div className="modal-content glass-panel">
-          <h2>Manage Blind Types</h2>
-          <p style={{ color: 'rgba(255,255,255,0.6)', marginBottom: '1rem', fontSize: '0.9rem' }}>
-            Add or remove blind types from the dropdown menu.
-          </p>
-
-          <form className="add-form" onSubmit={handleAddBlindType}>
-            <input 
-              type="text" 
-              value={newBlindType}
-              onChange={e => setNewBlindType(e.target.value)}
-              placeholder="New blind type..." 
-            />
-            <button type="submit">Add</button>
-          </form>
-
-          <div className="item-list">
-            {blindTypes.map(type => (
-              <div className="list-item" key={type}>
-                <span>{type}</span>
-                <button 
-                  className="delete-btn" 
-                  onClick={() => handleDeleteBlindType(type)}
-                  title="Remove"
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
-            {blindTypes.length === 0 && (
-              <p style={{ textAlign: 'center', opacity: 0.5, marginTop: '1rem' }}>No blind types available.</p>
-            )}
-          </div>
-
-          <button className="close-modal" onClick={() => setIsSettingsOpen(false)}>
-            Close Settings
-          </button>
-        </div>
-      </div>
     </main>
   );
 }
