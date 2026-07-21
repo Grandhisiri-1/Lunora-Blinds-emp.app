@@ -2,6 +2,8 @@
 
 import { useState, useEffect } from "react";
 
+export const DEFAULT_BLIND_TYPES = ["Roller", "Zebra", "Roman", "Cellular", "Wood"];
+
 export const DEFAULT_BUSINESS_SETTINGS = {
   sizeThreshold: 70,
   largeBlindSurcharge: 50,
@@ -15,6 +17,7 @@ export const DEFAULT_BUSINESS_SETTINGS = {
     "Remaining due before installation",
     "Manufacturing/Installation takes 4-5 weeks"
   ],
+  blindTypes: DEFAULT_BLIND_TYPES,
   excelMap: {
     location: 1,
     width: 2,
@@ -33,6 +36,7 @@ export default function SettingsPage() {
   const [isInitialized, setIsInitialized] = useState(false);
   const [isSavingCloud, setIsSavingCloud] = useState(false);
   const [cloudError, setCloudError] = useState(null);
+  const [newBlindType, setNewBlindType] = useState("");
 
   useEffect(() => {
     // 1. Load from localStorage first (for quick initialization)
@@ -88,16 +92,27 @@ export default function SettingsPage() {
 
   const handleChange = (key, value) => {
     setSettings(prev => ({ ...prev, [key]: value }));
+    setIsSaved(false);
   };
 
-  const handleMapChange = (key, value) => {
-    setSettings(prev => ({ 
-      ...prev, 
-      excelMap: { ...prev.excelMap, [key]: Number(value) } 
+  const blindTypes = settings.blindTypes || DEFAULT_BLIND_TYPES;
+
+  const handleAddBlindType = (e) => {
+    e.preventDefault();
+    const trimmed = newBlindType.trim();
+    if (!trimmed || blindTypes.includes(trimmed)) return;
+    setSettings(prev => ({ ...prev, blindTypes: [...(prev.blindTypes || DEFAULT_BLIND_TYPES), trimmed] }));
+    setNewBlindType("");
+    setIsSaved(false);
+  };
+
+  const handleRemoveBlindType = (typeToRemove) => {
+    setSettings(prev => ({
+      ...prev,
+      blindTypes: (prev.blindTypes || DEFAULT_BLIND_TYPES).filter(t => t !== typeToRemove)
     }));
+    setIsSaved(false);
   };
-
-
 
   const handleTermChange = (index, value) => {
     const newTerms = [...settings.customTerms];
@@ -138,60 +153,42 @@ export default function SettingsPage() {
   return (
     <main className="container" style={{ paddingTop: '2rem' }}>
       <h1 style={{ color: 'var(--primary-gold)', marginBottom: '0.5rem' }}>Business Settings</h1>
-      <p style={{ opacity: 0.7, marginBottom: '2rem' }}>Configure pricing logic and quote parameters.</p>
+      <p style={{ opacity: 0.7, marginBottom: '2rem' }}>Configure blind types and quote terms.</p>
 
       <div className="glass-panel" style={{ marginBottom: '2rem' }}>
-        <h2 style={{ marginBottom: '1.5rem' }}>Pricing Logic</h2>
-        
-        <div className="form-row">
-          <div className="form-group">
-            <label>Size Threshold (inches)</label>
-            <input 
-              type="number" 
-              value={settings.sizeThreshold} 
-              onChange={e => handleChange('sizeThreshold', Number(e.target.value))}
-            />
-          </div>
-          <div className="form-group">
-            <label>Large Blind Surcharge ($)</label>
-            <input 
-              type="number" 
-              value={settings.largeBlindSurcharge} 
-              onChange={e => handleChange('largeBlindSurcharge', Number(e.target.value))}
-            />
-          </div>
-        </div>
+        <h2 style={{ marginBottom: '1.5rem' }}>Manage Blind Types</h2>
+        <p style={{ opacity: 0.7, marginBottom: '1rem', fontSize: '0.9rem' }}>
+          Add or remove blind types available in the order form dropdown.
+        </p>
 
-        <div className="form-row">
-          <div className="form-group">
-            <label>Motor Base Charge ($)</label>
-            <input 
-              type="number" 
-              value={settings.motorBaseCharge} 
-              onChange={e => handleChange('motorBaseCharge', Number(e.target.value))}
-            />
-          </div>
-          <div className="form-group" style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }}>
-            <div style={{ flex: 1 }}>
-              <label>Standard Markup</label>
-              <input 
-                type="number" 
-                value={settings.standardMarkup} 
-                onChange={e => handleChange('standardMarkup', Number(e.target.value))}
-              />
+        <form className="add-form" onSubmit={handleAddBlindType} style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem' }}>
+          <input 
+            type="text" 
+            value={newBlindType}
+            onChange={e => setNewBlindType(e.target.value)}
+            placeholder="New blind type..." 
+            style={{ flex: 1 }}
+          />
+          <button type="submit" style={{ flexShrink: 0 }}>Add</button>
+        </form>
+
+        <div className="item-list">
+          {blindTypes.map(type => (
+            <div className="list-item" key={type}>
+              <span>{type}</span>
+              <button 
+                className="delete-btn" 
+                onClick={() => handleRemoveBlindType(type)}
+                title="Remove"
+              >
+                ✕
+              </button>
             </div>
-            <select 
-              value={settings.markupType || 'percent'} 
-              onChange={e => handleChange('markupType', e.target.value)}
-              style={{ width: 'auto', padding: '0.75rem', backgroundColor: 'var(--input-bg)', color: 'white', border: '1px solid var(--glass-border)', borderRadius: '6px' }}
-            >
-              <option value="percent">%</option>
-              <option value="flat">Flat ($)</option>
-            </select>
-          </div>
+          ))}
+          {blindTypes.length === 0 && (
+            <p style={{ textAlign: 'center', opacity: 0.5, marginTop: '1rem' }}>No blind types available.</p>
+          )}
         </div>
-
-
       </div>
 
       <div className="glass-panel" style={{ marginBottom: '2rem' }}>
@@ -242,36 +239,7 @@ export default function SettingsPage() {
       </div>
 
       <div className="glass-panel" style={{ marginBottom: '2rem' }}>
-        <h2 style={{ marginBottom: '1.5rem' }}>Excel Column Mapping & Parsing</h2>
-        <p style={{ opacity: 0.7, marginBottom: '1.5rem', fontSize: '0.9rem' }}>
-          Configure how the app reads your manually uploaded Excel/CSV files.
-        </p>
-
-        <div className="form-group" style={{ marginBottom: '2rem', width: '50%' }}>
-          <label>Rows to Ignore (Headers/Titles)</label>
-          <input 
-            type="number" 
-            value={settings.ignoreRows ?? 1} 
-            onChange={e => handleChange('ignoreRows', Number(e.target.value))}
-          />
-        </div>
-        
-        <p style={{ opacity: 0.7, marginBottom: '1rem', fontSize: '0.9rem' }}>
-          Which column contains which data? (A=0, B=1, C=2, D=3, E=4, etc.)
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '1rem' }}>
-          {Object.keys(settings.excelMap || DEFAULT_BUSINESS_SETTINGS.excelMap).map(key => (
-            <div className="form-group" key={key}>
-              <label>{key.charAt(0).toUpperCase() + key.slice(1)} (Column Index)</label>
-              <input 
-                type="number" 
-                value={(settings.excelMap || DEFAULT_BUSINESS_SETTINGS.excelMap)[key]} 
-                onChange={e => handleMapChange(key, e.target.value)}
-              />
-            </div>
-          ))}
-        </div>
-        <div style={{ marginTop: '2.5rem', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
+        <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
           <button 
             onClick={handleSaveToCloud} 
             disabled={isSavingCloud}
