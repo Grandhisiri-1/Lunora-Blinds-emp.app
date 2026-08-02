@@ -4,6 +4,26 @@ import { useState, useEffect, useRef } from "react";
 import { useReactToPrint } from "react-to-print";
 import { DEFAULT_BUSINESS_SETTINGS } from "../settings/page";
 
+/** Parse money-like strings from inputs or Google Sheets paste ($1,200.50 → 1200.50). */
+function parseMoney(value) {
+  if (value === null || value === undefined) return 0;
+  const cleaned = String(value).trim().replace(/[$,\s]/g, "");
+  if (cleaned === "" || cleaned === "-" || cleaned === ".") return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Split a Sheets column paste into ordered price numbers (one cell per line). */
+function parsePastedPrices(raw) {
+  if (!raw || !String(raw).trim()) return [];
+  return String(raw)
+    .trim()
+    .split(/\r\n|\n|\r/)
+    .map((line) => line.split("\t")[0].trim()) // multi-column paste → first cell
+    .filter((cell) => cell !== "")
+    .map(parseMoney);
+}
+
 export default function QuotePage() {
   const [settings, setSettings] = useState(DEFAULT_BUSINESS_SETTINGS);
   
@@ -17,12 +37,15 @@ export default function QuotePage() {
 
   // Pricing State — single manually entered price per blind (maps blind id -> price)
   const [prices, setPrices] = useState({});
+  const [showPastePrices, setShowPastePrices] = useState(false);
+  const [pastePricesText, setPastePricesText] = useState("");
+  const [pastePricesMessage, setPastePricesMessage] = useState(null);
 
   // Global Extras
   const [extras, setExtras] = useState([{ name: "", price: 0 }]);
 
   // Optional Discount — only shown on quote when amount > 0
-  // type: 'fixed' (dollar amount) | 'percent' (percentage of subtotal+extras)
+  // type: 'fixed' (dollar amount) | 'percent' (percentage of blinds subtotal + extras)
   const [discountType, setDiscountType] = useState("fixed");
   const [discountAmount, setDiscountAmount] = useState("");
   const [discountDescription, setDiscountDescription] = useState("");
@@ -64,10 +87,15 @@ export default function QuotePage() {
   useEffect(() => {
     if (customerName && existingCustomers.includes(customerName)) {
       setIsLoading(true);
-      // Reset optional discount when switching customers
+      // Reset discount, extras, and paste UI when switching customers
+      // (leftover extras from a prior quote inflated totals)
       setDiscountType("fixed");
       setDiscountAmount("");
       setDiscountDescription("");
+      setExtras([{ name: "", price: 0 }]);
+      setShowPastePrices(false);
+      setPastePricesText("");
+      setPastePricesMessage(null);
       
       // 1. First, try to fetch an existing QUOTE
       fetch(`/api/quotes?customer=${encodeURIComponent(customerName)}&t=${Date.now()}`)
@@ -109,20 +137,56 @@ export default function QuotePage() {
   const handlePriceUpdate = (id, value) => {
     setPrices(prev => ({
       ...prev,
-      [id]: Number(value)
+      [id]: value === "" ? 0 : Number(value)
     }));
+  };
+
+  const applyPastedPrices = () => {
+    const parsed = parsePastedPrices(pastePricesText);
+    if (parsed.length === 0) {
+      setPastePricesMessage({ type: "error", text: "No prices found. Paste a column of numbers from Google Sheets." });
+      return;
+    }
+
+    const newPrices = { ...prices };
+    const count = Math.min(parsed.length, blindsList.length);
+    for (let i = 0; i < count; i++) {
+      newPrices[blindsList[i].id] = parsed[i];
+    }
+    setPrices(newPrices);
+
+    if (parsed.length > blindsList.length) {
+      setPastePricesMessage({
+        type: "success",
+        text: `Applied first ${blindsList.length} of ${parsed.length} pasted prices (extra rows ignored).`,
+      });
+    } else if (parsed.length < blindsList.length) {
+      setPastePricesMessage({
+        type: "success",
+        text: `Applied ${parsed.length} prices. ${blindsList.length - parsed.length} blind(s) left unchanged.`,
+      });
+    } else {
+      setPastePricesMessage({
+        type: "success",
+        text: `Applied ${count} prices to all blinds.`,
+      });
+    }
   };
 
   const calculateBlindPrice = (blind) => {
     return Number(prices[blind.id]) || 0;
   };
 
+  /** Extras that affect totals — must have a price; unnamed still count if priced. */
+  const getActiveExtras = () =>
+    extras.filter((ex) => (Number(ex.price) || 0) > 0);
+
   const getSubtotal = () => {
     return blindsList.reduce((acc, blind) => acc + calculateBlindPrice(blind), 0);
   };
 
   const getExtrasTotal = () => {
-    return extras.reduce((acc, ex) => acc + (Number(ex.price) || 0), 0);
+    return getActiveExtras().reduce((acc, ex) => acc + (Number(ex.price) || 0), 0);
   };
 
   const hasDiscount = () => {
@@ -135,12 +199,14 @@ export default function QuotePage() {
     const amount = Number(discountAmount) || 0;
     const preDiscount = getSubtotal() + getExtrasTotal();
     if (discountType === "percent") {
+      // % of (blinds subtotal + extras), capped at the pre-discount total
       return Math.min(preDiscount, preDiscount * (amount / 100));
     }
     // fixed dollar amount — never exceed the pre-discount total
     return Math.min(preDiscount, amount);
   };
 
+  // Total = blinds + extras − discount (no tax)
   const getTotal = () => getSubtotal() + getExtrasTotal() - getDiscountAmount();
 
   const handleGeneratePDF = async () => {
@@ -219,11 +285,71 @@ export default function QuotePage() {
           <>
             {/* PRICING TABLE */}
             <div className="glass-panel" style={{ marginBottom: '2rem' }}>
-              <h2 style={{ marginBottom: '1rem' }}>2. Enter Prices</h2>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+                <h2 style={{ margin: 0 }}>2. Enter Prices</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPastePrices((v) => !v);
+                    setPastePricesMessage(null);
+                  }}
+                  style={{ background: 'transparent', border: '1px solid var(--primary-gold)', color: 'var(--primary-gold)', padding: '0.5rem 1rem', fontSize: '0.9rem' }}
+                >
+                  {showPastePrices ? 'Hide Paste' : 'Paste from Sheet'}
+                </button>
+              </div>
+
+              {showPastePrices && (
+                <div style={{ marginBottom: '1.25rem', padding: '1rem', background: 'rgba(255,255,255,0.04)', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
+                  <p style={{ fontSize: '0.85rem', opacity: 0.75, marginBottom: '0.75rem' }}>
+                    Copy a column of prices from Google Sheets (one price per blind, top to bottom in the same order as the table), then paste below and apply.
+                  </p>
+                  <textarea
+                    value={pastePricesText}
+                    onChange={(e) => setPastePricesText(e.target.value)}
+                    placeholder={"1200\n850\n9300\n…"}
+                    style={{
+                      width: '100%',
+                      minHeight: '120px',
+                      padding: '0.75rem',
+                      backgroundColor: 'var(--input-bg)',
+                      border: '1px solid var(--glass-border)',
+                      borderRadius: '6px',
+                      color: 'white',
+                      fontFamily: 'ui-monospace, monospace',
+                      fontSize: '0.95rem',
+                      resize: 'vertical',
+                      marginBottom: '0.75rem'
+                    }}
+                  />
+                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button type="button" onClick={applyPastedPrices} style={{ padding: '0.6rem 1.2rem' }}>
+                      Apply Prices
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setPastePricesText(""); setPastePricesMessage(null); }}
+                      style={{ background: 'transparent', border: '1px solid var(--glass-border)', color: 'inherit', padding: '0.6rem 1.2rem' }}
+                    >
+                      Clear
+                    </button>
+                    <span style={{ fontSize: '0.8rem', opacity: 0.6 }}>
+                      {blindsList.length} blind{blindsList.length === 1 ? '' : 's'} in order
+                    </span>
+                  </div>
+                  {pastePricesMessage && (
+                    <div className={`message ${pastePricesMessage.type}`} style={{ marginTop: '0.75rem', marginBottom: 0 }}>
+                      {pastePricesMessage.text}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ width: '100%', textAlign: 'left', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--primary-gold)', color: 'var(--primary-gold)' }}>
+                      <th style={{ padding: '0.5rem', width: '2.5rem' }}>#</th>
                       <th style={{ padding: '0.5rem' }}>Location</th>
                       <th style={{ padding: '0.5rem' }}>Dims (W x H)</th>
                       <th style={{ padding: '0.5rem' }}>Type</th>
@@ -231,8 +357,9 @@ export default function QuotePage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {blindsList.map(blind => (
+                    {blindsList.map((blind, index) => (
                       <tr key={blind.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
+                        <td style={{ padding: '0.5rem', opacity: 0.5 }}>{index + 1}</td>
                         <td style={{ padding: '0.5rem', textTransform: 'capitalize' }}>{blind.location}</td>
                         <td style={{ padding: '0.5rem' }}>{blind.width}" x {blind.height}"</td>
                         <td style={{ padding: '0.5rem', textTransform: 'capitalize', fontSize: '0.8rem' }}>
@@ -240,7 +367,9 @@ export default function QuotePage() {
                         </td>
                         <td style={{ padding: '0.5rem', borderLeft: '1px solid rgba(255,255,255,0.2)' }}>
                           <input 
-                            type="number" 
+                            type="number"
+                            step="0.01"
+                            min="0"
                             style={{ width: '120px', padding: '0.4rem' }}
                             placeholder="0.00"
                             value={prices[blind.id] || ''}
@@ -271,12 +400,14 @@ export default function QuotePage() {
                     style={{ flex: 2, fontSize: '1.1rem', padding: '1.2rem 1rem' }}
                   />
                   <input 
-                    type="number" 
+                    type="number"
+                    step="0.01"
+                    min="0"
                     placeholder="Price ($)" 
                     value={ex.price || ''}
                     onChange={(e) => {
                       const newExt = [...extras];
-                      newExt[i].price = Number(e.target.value);
+                      newExt[i].price = e.target.value === "" ? 0 : Number(e.target.value);
                       setExtras(newExt);
                     }}
                     style={{ flex: 1, fontSize: '1.1rem', padding: '1.2rem 1rem' }}
@@ -298,6 +429,7 @@ export default function QuotePage() {
               <h2 style={{ marginBottom: '0.5rem' }}>4. Discount (Optional)</h2>
               <p style={{ fontSize: '0.85rem', opacity: 0.7, marginBottom: '1rem' }}>
                 Leave blank if this order has no discount — it will not appear on the quote.
+                Fixed $ comes off blinds + extras; percent is taken from blinds + extras (before the discount).
               </p>
 
               <div className="form-row" style={{ marginBottom: '1rem' }}>
@@ -436,17 +568,17 @@ export default function QuotePage() {
               </tbody>
             </table>
 
-            {/* Extras */}
-            {extras.some(e => e.name && e.price > 0) && (
+            {/* Extras — show every priced extra (name optional) so PDF matches totals */}
+            {getActiveExtras().length > 0 && (
               <>
                 <h3 style={{ borderBottom: '1px solid #eee', paddingBottom: '10px', marginBottom: '15px' }}>Additional Extras</h3>
                 <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '30px', fontSize: '14px' }}>
                   <tbody>
-                    {extras.filter(e => e.name && e.price > 0).map((ex, i) => (
+                    {getActiveExtras().map((ex, i) => (
                       <tr key={i}>
-                        <td style={{ padding: '10px', borderBottom: '1px solid #eee' }}>{ex.name}</td>
+                        <td style={{ padding: '10px', borderBottom: '1px solid #eee' }}>{ex.name.trim() || 'Additional charge'}</td>
                         <td style={{ padding: '10px', borderBottom: '1px solid #eee', textAlign: 'right', fontWeight: 'bold' }}>
-                          ${ex.price.toFixed(2)}
+                          ${Number(ex.price).toFixed(2)}
                         </td>
                       </tr>
                     ))}
